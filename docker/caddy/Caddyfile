@@ -1,0 +1,21 @@
+# Автоматический HTTPS (Let's Encrypt) для указанного домена. Требуется, чтобы
+# DNS-запись A/AAAA домена указывала на этот сервер, а порты 80/443 были открыты.
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Обратный прокси к контейнеру приложения Apache по внутренней сети.
+	# Caddy проставляет X-Forwarded-For / -Proto / -Host, которым доверяет приложение.
+	reverse_proxy app:80
+
+	header {
+		# HSTS: принудительный HTTPS на год, включая поддомены.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		# Защита от MIME-сниффинга и кликджекинга.
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		# Ограничение утечки реферера.
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Не раскрывать используемое серверное ПО.
+		-Server
+	}
+}

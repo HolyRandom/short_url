@@ -1,0 +1,91 @@
+# =============================================================================
+# Production-стек. Запускайте с явным env-файлом, чтобы секреты подставлялись:
+#
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+#
+# Контейнер приложения НЕ публикуется на хост - наружу выставлен только Caddy,
+# который терминирует TLS и проксирует запросы к приложению по внутренней сети.
+# =============================================================================
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    image: url_shorter_app_prod
+    container_name: url_shorter_app_prod
+    restart: unless-stopped
+    # Прописываем публичные DNS-резолверы: некоторые VPS выдают контейнерам
+    # недоступный DNS в resolv.conf, из-за чего ломается любой исходящий запрос
+    # (например, к настоящему SMTP-хосту).
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    env_file:
+      - .env.production
+    environment:
+      # Хост/порт БД указывают на compose-сервис - держим их здесь, чтобы
+      # проверка БД в entrypoint видела их как переменные окружения ОС ещё до
+      # старта Laravel.
+      DB_HOST: mysql
+      DB_PORT: 3306
+    depends_on:
+      mysql:
+        condition: service_healthy
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1',80)?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  mysql:
+    image: mysql:8.0
+    container_name: url_shorter_mysql_prod
+    restart: unless-stopped
+    # ПРИМЕЧАНИЕ: нет `ports:` - база доступна только во внутренней сети.
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD must be set in .env.production}
+      MYSQL_DATABASE: ${DB_DATABASE:-url_shorter}
+      MYSQL_USER: ${DB_USERNAME:-url_shorter}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env.production}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: url_shorter_caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    # Некоторые VPS выдают контейнерам недоступный DNS в resolv.conf, из-за чего
+    # Let's Encrypt (ACME) падает с "network is unreachable". Прописываем
+    # публичные DNS-резолверы.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set in .env.production}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  mysql_data:
+    name: url_shorter_mysql_prod_data
+  caddy_data:
+    name: url_shorter_caddy_data
+  caddy_config:
+    name: url_shorter_caddy_config

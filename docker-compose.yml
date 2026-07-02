@@ -1,0 +1,44 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: url_shorter_app
+    container_name: url_shorter_app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "8000:80"
+    # Здесь переопределяются только DB_HOST/DB_PORT (контейнер обращается к MySQL
+    # через сеть compose). Всё остальное берётся из .env, чтобы набор тестов
+    # (phpunit.xml) мог переопределить cache/session/database для изоляции даже
+    # при запуске внутри этого контейнера. См. docker/php/entrypoint.sh.
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+
+  mysql:
+    image: mysql:8.0
+    container_name: url_shorter_mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: url_shorter
+      MYSQL_USER: laravel
+      MYSQL_PASSWORD: secret
+    volumes:
+      - url_shorter_mysql_data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  url_shorter_mysql_data:
+    name: url_shorter_mysql_data

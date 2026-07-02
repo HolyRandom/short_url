@@ -1,0 +1,68 @@
+# =============================================================================
+# Production-образ, многоэтапная сборка. Итоговый runtime НЕ содержит composer,
+# git, инструментов сборки и dev-зависимостей: только PHP + Apache + приложение.
+# =============================================================================
+
+# ---- Этап 1: сборка PHP-зависимостей (только prod) --------------------------
+FROM composer:2 AS vendor
+
+WORKDIR /app
+COPY composer.json composer.lock ./
+# --ignore-platform-reqs: в образе composer нет PHP-расширений (intl,
+# zip, ...), которые предоставляет runtime-образ; вендорный код платформенно
+# независим, а реальные расширения проверяются на этапе runtime.
+RUN composer install \
+        --no-dev \
+        --no-interaction \
+        --prefer-dist \
+        --no-progress \
+        --no-scripts \
+        --no-autoloader \
+        --ignore-platform-reqs
+
+COPY . .
+# --no-scripts: пропускаем здесь package:discover (он поднял бы приложение, а
+# ему нужен intl). Laravel пересоберёт манифест пакетов при первом запуске.
+RUN composer dump-autoload --optimize --no-dev --no-scripts
+
+# ---- Этап 2: runtime --------------------------------------------------------
+FROM php:8.4-apache
+
+# PHP-расширения, необходимые для Laravel + Filament.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libicu-dev \
+        libzip-dev \
+        libonig-dev \
+    && docker-php-ext-install -j"$(nproc)" \
+        intl \
+        pdo_mysql \
+        bcmath \
+        zip \
+        mbstring \
+        opcache \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Apache: отдаём public/, разрешаем перезаписи через .htaccess.
+RUN a2enmod rewrite
+COPY docker/apache/000-default.conf /etc/apache2/sites-available/000-default.conf
+
+# Усиленные настройки PHP + production-opcache.
+COPY docker/php/opcache.ini /usr/local/etc/php/conf.d/zz-opcache.ini
+COPY docker/php/php-prod.ini /usr/local/etc/php/conf.d/zz-php-prod.ini
+
+WORKDIR /var/www/html
+
+# Копируем полностью собранное приложение (код + vendor) из этапа сборки.
+COPY --from=vendor /app /var/www/html
+
+RUN chown -R www-data:www-data storage bootstrap/cache \
+    && chmod -R 775 storage bootstrap/cache
+
+COPY docker/php/entrypoint.prod.sh /usr/local/bin/entrypoint.prod.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.prod.sh \
+    && chmod +x /usr/local/bin/entrypoint.prod.sh
+
+EXPOSE 80
+ENTRYPOINT ["entrypoint.prod.sh"]
+CMD ["apache2-foreground"]
